@@ -116,7 +116,10 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: linux/amd64
           push: true
+          provenance: false
+          sbom: false
           tags: |
             crpi-4aasln8teadnt87f.cn-hangzhou.personal.cr.aliyuncs.com/reid_robotics/map2slam:${{ github.event.inputs.tag || 'sm89-90' }}
             crpi-4aasln8teadnt87f.cn-hangzhou.personal.cr.aliyuncs.com/reid_robotics/map2slam:latest
