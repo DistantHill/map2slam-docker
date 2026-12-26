@@ -9,24 +9,109 @@ on:
 jobs:
   build-and-push:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Free disk space on runner (~30GB)
+
+      - name: Preflight static checks (patch + setup.py flags)
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          git clone --filter=blob:none --no-checkout https://github.com/robbyant-research/Map2SLAM.git "$tmp/Map2SLAM"
+          git -C "$tmp/Map2SLAM" checkout 0fa0ffb6517dbdd4ca03e3e1401a7e0caca06c57 -- scripts/install/sage_current_stream.patch scripts/install/build_sage_attention.sh scripts/install/build_gtsam_bindings.sh
+          git clone --filter=blob:none --no-checkout https://github.com/thu-ml/SageAttention.git "$tmp/Map2SLAM/build/SageAttention"
+          git -C "$tmp/Map2SLAM/build/SageAttention" checkout d1a57a5 -- setup.py csrc/qattn/sm89_qk_int8_sv_f8_accum_f32_fuse_v_scale_attn_inst_buf.cu
+          (cd "$tmp/Map2SLAM" && python3 "$GITHUB_WORKSPACE/patch_sage.py")
+          git -C "$tmp/Map2SLAM/build/SageAttention" apply --check "$tmp/Map2SLAM/scripts/install/sage_current_stream.patch"
+          python3 - "$tmp/Map2SLAM/build/SageAttention/setup.py" <<'PY'
+          import os, sys, types
+          from pathlib import Path
+
+          setup_path = Path(sys.argv[1])
+          os.environ["TORCH_CUDA_ARCH_LIST"] = "8.9;9.0"
+          captured = {}
+
+          try:
+              import packaging.version  # noqa: F401
+          except ImportError:
+              pkg = types.ModuleType("packaging")
+              ver = types.ModuleType("packaging.version")
+              def _v(s):
+                  return tuple(int(p) for p in s.split(".")[:2])
+              ver.parse = _v
+              ver.Version = _v
+              sys.modules["packaging"] = pkg
+              sys.modules["packaging.version"] = ver
+
+          fake_torch = types.ModuleType("torch")
+          fake_torch._C = types.SimpleNamespace(_GLIBCXX_USE_CXX11_ABI=False)
+          fake_torch.cuda = types.SimpleNamespace(device_count=lambda: 0, is_available=lambda: False)
+          sys.modules["torch"] = fake_torch
+
+          fake_utils = types.ModuleType("torch.utils")
+          fake_cpp = types.ModuleType("torch.utils.cpp_extension")
+          fake_cpp.CUDA_HOME = "/fake/cuda"
+          fake_cpp.BuildExtension = object
+          fake_cpp.CUDAExtension = lambda name, sources, extra_compile_args, **kw: {
+              "name": name,
+              "nvcc": extra_compile_args["nvcc"],
+          }
+          sys.modules["torch.utils"] = fake_utils
+          sys.modules["torch.utils.cpp_extension"] = fake_cpp
+
+          fake_sp = types.ModuleType("subprocess")
+          fake_sp.check_output = lambda *a, **kw: "nvcc: release 12.8, V12.8.61"
+          sys.modules["subprocess"] = fake_sp
+
+          fake_st = types.ModuleType("setuptools")
+          fake_st.setup = lambda **kw: captured.update(kw)
+          fake_st.find_packages = lambda: []
+          sys.modules["setuptools"] = fake_st
+
+          old_cwd = os.getcwd()
+          try:
+              os.chdir(setup_path.parent)
+              code = setup_path.read_text(encoding="utf-8")
+              code = code.replace("open('README.md', encoding='utf-8').read()", "'readme'")
+              exec(compile(code, str(setup_path), "exec"), {"__name__": "__main__", "__file__": str(setup_path)})
+          finally:
+              os.chdir(old_cwd)
+
+          exts = {e["name"]: e["nvcc"] for e in captured["ext_modules"]}
+          assert "sageattention._qattn_sm89" in exts and "sageattention._qattn_sm90" in exts
+          sm89_flags = " ".join(exts["sageattention._qattn_sm89"])
+          sm90_flags = " ".join(exts["sageattention._qattn_sm90"])
+          assert "compute_89" in sm89_flags and "compute_90a" in sm89_flags, sm89_flags
+          assert "compute_90a" in sm90_flags and "compute_89" not in sm90_flags, sm90_flags
+          assert "--threads=2" in sm89_flags and "--threads=2" in sm90_flags
+          print("Preflight OK: sm89=", sm89_flags)
+          print("Preflight OK: sm90=", sm90_flags)
+          PY
+
+      - name: Free disk space on runner (~30GB) and add 8GB swap
         run: |
           df -h
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           sudo docker system prune -af
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
           df -h
+
       - name: Login to Aliyun ACR
         uses: docker/login-action@v3
         with:
           registry: crpi-4aasln8teadnt87f.cn-hangzhou.personal.cr.aliyuncs.com
           username: Distant_Hill
           password: ${{ secrets.ACR_PASSWORD }}
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+
       - name: Build and Push Docker image
         uses: docker/build-push-action@v6
         with:
