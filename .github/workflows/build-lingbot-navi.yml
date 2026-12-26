@@ -40,6 +40,8 @@ jobs:
           context: ./lingbot-navi
           file: ./lingbot-navi/Dockerfile
           push: true
+          provenance: false
+          sbom: false
           tags: |
             crpi-4aasln8teadnt87f.cn-hangzhou.personal.cr.aliyuncs.com/reid_robotics/lingbot-navi:${{ github.event.inputs.tag || 'sm89-120' }}
             crpi-4aasln8teadnt87f.cn-hangzhou.personal.cr.aliyuncs.com/reid_robotics/lingbot-navi:latest
