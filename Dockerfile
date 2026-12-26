@@ -29,11 +29,17 @@ RUN python -m pip install --upgrade pip==26.0.1 setuptools==82.0.1 wheel==0.46.3
        torch==2.5.1+cu121 torchvision==0.20.1+cu121 pyparsing==3.3.2 \
     && python -m pip install -e '.[eval,viz]'
 # 4. 交叉编译 SageAttention（目标 4090/4090D/L40S sm89 + H20/H100 sm90）和 GTSAM/RiSAM
-# 修复上游 Map2SLAM sage_current_stream.patch 缺少行尾空格导致 git apply 失败的问题（幂等）
-RUN sed -i 's/query\.data_ptr<int8_t>(),$/query.data_ptr<int8_t>(), /' scripts/install/sage_current_stream.patch \
+# 先预检出 d1a57a5 并用 patch_sage.py 修复两处上游问题：
+#   a) sage_current_stream.patch 缺少行尾空格导致 git apply 失败
+#   b) SageAttention setup.py 把 compute_89 也传给了仅 Hopper 支持的 _qattn_sm90
+COPY patch_sage.py /tmp/patch_sage.py
+RUN git clone https://github.com/thu-ml/SageAttention.git build/SageAttention \
+    && git -C build/SageAttention checkout --detach d1a57a5 \
+    && python /tmp/patch_sage.py \
+    && rm -f /tmp/patch_sage.py \
     && TORCH_CUDA_ARCH_LIST="8.9;9.0" MAX_JOBS=2 \
-    bash scripts/install/build_sage_attention.sh \
-    && GTSAM_BUILD_JOBS=3 \
+    bash scripts/install/build_sage_attention.sh
+RUN GTSAM_BUILD_JOBS=3 \
     bash scripts/install/build_gtsam_bindings.sh \
     && rm -rf /opt/Map2SLAM/build /tmp/* /root/.cache/pip
 # 5. 静态导入验证（无 GPU 时先校验扩展和 Python 包都齐）
