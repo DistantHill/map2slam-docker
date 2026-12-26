@@ -40,6 +40,8 @@ jobs:
           context: ./ros2-humble-sim
           file: ./ros2-humble-sim/Dockerfile
           push: true
+          provenance: false
+          sbom: false
           tags: |
             crpi-4aasln8teadnt87f.cn-hangzhou.personal.cr.aliyuncs.com/reid_robotics/ros2-humble-sim:${{ github.event.inputs.tag || 'fortress' }}
             crpi-4aasln8teadnt87f.cn-hangzhou.personal.cr.aliyuncs.com/reid_robotics/ros2-humble-sim:latest
